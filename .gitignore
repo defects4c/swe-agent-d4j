@@ -216,3 +216,18 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Run artifacts — regenerable, large
+d4j_results/
+d4j_results_*/
+warmup_out/
+warmup_out_*/
+*.aux
+*.out
+*.pdf
+
+# Scratch
+file.txt
+t.py
+.local_setup_done
+real_outcomes*.json

@@ -1,0 +1,12 @@
+# Sample Defects4J bugs for initial testing
+# Format: Project:BugId
+Chart:1
+Chart:3
+Lang:1
+Lang:6
+Math:2
+Math:5
+Math:30
+Math:70
+Closure:1
+Time:4

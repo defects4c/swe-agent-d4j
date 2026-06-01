@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""State command for the anthropic edit tool.
+
+Resolves the state file location from environment variables so that
+each SWE-agent instance gets its own state — no cross-instance collisions.
+
+Resolution order for state.json:
+  1. $SWE_AGENT_STATE_DIR/state.json
+  2. directory-of($SWE_AGENT_ENV_FILE)/state.json
+  3. $ROOT/.swe_state/state.json   (inside the repo)
+  4. /tmp/swe-agent-state/state.json (last resort)
+"""
+
+import json
+import os
+from pathlib import Path
+
+
+def _resolve_state_path() -> Path:
+    # 1. Explicit state dir
+    d = os.environ.get("SWE_AGENT_STATE_DIR", "")
+    if d:
+        return Path(d) / "state.json"
+
+    # 2. Same dir as the env file
+    ef = os.environ.get("SWE_AGENT_ENV_FILE", "")
+    if ef:
+        return Path(ef).parent / "state.json"
+
+    # 3. Inside the repo
+    root = os.environ.get("ROOT", "")
+    if root:
+        return Path(root) / ".swe_state" / "state.json"
+
+    # 4. Fallback
+    return Path("/tmp/swe-agent-state/state.json")
+
+
+def main():
+    state_path = _resolve_state_path()
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            state = {}
+    else:
+        state = {}
+
+    state["working_dir"] = os.getcwd()
+    state_path.write_text(json.dumps(state))
+
+
+if __name__ == "__main__":
+    main()

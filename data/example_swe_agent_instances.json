@@ -1,0 +1,24 @@
+[
+  {
+    "instance_id": "Chart_1",
+    "problem_statement": "# Bug Report: Chart-1\n\n## Suspicious Location\n- **File**: `source/org/jfree/chart/renderer/category/AbstractCategoryItemRenderer.java`\n- **Lines**: 1797–1800\n\n## Failing Test\n- `org.jfree.chart.renderer.category.junit.AbstractCategoryItemRendererTests::test2947660`\n\n## Task\nFix the bug. Run `defects4j compile` then `defects4j test`. When all tests pass, run `submit`.",
+    "image_name": "defects4j-service",
+    "repo_name": "/workspace/chart_1_buggy",
+    "base_commit": "HEAD",
+    "extra_fields": {
+      "project_id": "Chart",
+      "bug_id": 1
+    }
+  },
+  {
+    "instance_id": "Lang_1",
+    "problem_statement": "# Bug Report: Lang-1\n\n## Suspicious Location\n- **File**: `src/main/java/org/apache/commons/lang3/math/NumberUtils.java`\n- **Lines**: 458–478\n\n## Failing Test\n- `org.apache.commons.lang3.math.NumberUtilsTest::testCreateNumber`\n\n## Task\nFix the bug. Run `defects4j compile` then `defects4j test`. When all tests pass, run `submit`.",
+    "image_name": "defects4j-service",
+    "repo_name": "/workspace/lang_1_buggy",
+    "base_commit": "HEAD",
+    "extra_fields": {
+      "project_id": "Lang",
+      "bug_id": 1
+    }
+  }
+]

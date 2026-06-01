@@ -1,0 +1,7 @@
+project,bug_id,file,function,start_line,end_line,score,trigger_tests
+Chart,1,source/org/jfree/chart/renderer/category/AbstractCategoryItemRenderer.java,getLegendItems,1797,1800,1.0,org.jfree.chart.renderer.category.junit.AbstractCategoryItemRendererTests::test2947660
+Chart,3,source/org/jfree/data/time/TimeSeries.java,createCopy,880,882,1.0,org.jfree.data.time.junit.TimeSeriesTests::testCreateCopy3
+Lang,1,src/main/java/org/apache/commons/lang3/math/NumberUtils.java,createNumber,458,478,1.0,org.apache.commons.lang3.math.NumberUtilsTest::testCreateNumber
+Lang,6,src/main/java/org/apache/commons/lang3/text/translate/CharSequenceTranslator.java,translate,94,96,1.0,org.apache.commons.lang3.text.translate.LookupTranslatorTest::testLang882
+Math,2,src/main/java/org/apache/commons/math3/distribution/HypergeometricDistribution.java,getNumericalMean,265,268,1.0,org.apache.commons.math3.distribution.HypergeometricDistributionTest::testMath1021
+Math,5,src/main/java/org/apache/commons/math3/complex/Complex.java,reciprocal,300,305,1.0,org.apache.commons.math3.complex.ComplexTest::testReciprocalZero

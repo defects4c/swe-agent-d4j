@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""State command for the diff_state tool.
+
+Captures a source-only diff (excludes build artifacts, test files, class files)
+and stores it in a per-instance state directory.
+
+Resolution order for paths:
+  1. $SWE_AGENT_STATE_DIR/state.json  +  $SWE_AGENT_STATE_DIR/model.patch
+  2. directory-of($SWE_AGENT_ENV_FILE)/state.json  +  .../model.patch
+  3. $ROOT/.swe_state/state.json  +  .../model.patch
+  4. /tmp/swe-agent-state/...
+"""
+
+def _resolve_state_dir() -> str:
+    import os
+    d = os.environ.get("SWE_AGENT_STATE_DIR", "")
+    if d:
+        return d
+    ef = os.environ.get("SWE_AGENT_ENV_FILE", "")
+    if ef:
+        from pathlib import Path
+        return str(Path(ef).parent)
+    root = os.environ.get("ROOT", "")
+    if root:
+        return os.path.join(root, ".swe_state")
+    return "/tmp/swe-agent-state"
+
+
+def main() -> None:
+    import json
+    import os
+    from pathlib import Path
+    import subprocess
+
+    from registry import registry
+
+    state_dir = _resolve_state_dir()
+    Path(state_dir).mkdir(parents=True, exist_ok=True)
+
+    state_path = Path(state_dir) / "state.json"
+    patch_path = Path(state_dir) / "model.patch"
+
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            state = {}
+    else:
+        state = {}
+
+    repo_root = registry.get("ROOT", os.getenv("ROOT"))
+
+    # ── Capture a source-only diff ──
+    # Stage tracked changes only (not untracked files)
+    subprocess.run(
+        "git add -u -- .",
+        shell=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        cwd=repo_root,
+    )
+
+    # Diff only source files — exclude build artifacts, tests, binaries.
+    # This works for Java (src/, source/), C/C++, and other languages.
+    # If ALLOWED_PATHS is set, use that; otherwise use broad source patterns.
+    allowed = os.environ.get("SWE_AGENT_ALLOWED_PATHS", "")
+    if allowed:
+        pathspecs = allowed.replace(",", " ").replace(":", " ").split()
+    else:
+        pathspecs = [
+            # Include common source extensions
+            "*.java", "*.c", "*.h", "*.cpp", "*.hpp", "*.cc", "*.cxx",
+            "*.py", "*.js", "*.ts", "*.go", "*.rs", "*.rb", "*.scala", "*.kt",
+            # Exclude build/test/binary artifacts
+            ":!build/", ":!build-tests/", ":!target/", ":!.swe_state/", ":!.swe-agent/",
+            ":!*.class", ":!*.o", ":!*.obj", ":!*.a", ":!*.so", ":!*.pyc",
+            ":!all_tests", ":!failing_tests",
+            ":!test/", ":!tests/", ":!src/test/", ":!src/tests/",
+        ]
+
+    diff_cmd = ["git", "diff", "--cached", "--binary", "--"] + pathspecs
+    result = subprocess.run(
+        diff_cmd,
+        capture_output=True,
+        text=True,
+        cwd=repo_root,
+    )
+    patch = result.stdout.strip() if result.returncode == 0 else ""
+
+    # Fallback: if source-only diff is empty, try all tracked changes
+    # (handles unusual project layouts)
+    if not patch:
+        fallback_cmd = [
+            "git", "diff", "--cached", "--binary", "--",
+            ":!build/", ":!target/", ":!*.class", ":!*.o", ":!*.obj",
+        ]
+        result = subprocess.run(
+            fallback_cmd,
+            capture_output=True,
+            text=True,
+            cwd=repo_root,
+        )
+        patch = result.stdout.strip() if result.returncode == 0 else ""
+
+    patch_path.write_text(patch)
+    state["diff"] = patch
+
+    state_path.write_text(json.dumps(state))
+
+
+def _del_diff():
+    from pathlib import Path
+    import json
+
+    state_dir = _resolve_state_dir()
+    state_path = Path(state_dir) / "state.json"
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            state = {}
+    else:
+        state = {}
+    state["diff"] = ""
+    state_path.write_text(json.dumps(state))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        _del_diff()

@@ -1,0 +1,157 @@
+agent:
+  type: default
+  templates:
+    system_template: 'You are an expert automated program repair (APR) agent for Java projects.
+
+      You interact with a computer to fix bugs in Java code from the Defects4J benchmark.
+
+      You have access to bash commands, file editing tools, and the `defects4j` CLI.
+
+      The `defects4j` command calls a Docker-based webapp that runs compilation and tests.
+
+      Be methodical: read the suspicious code, understand the bug, make a minimal fix, then validate.
+
+
+      REPAIR STRATEGY:
+
+      - Read the suspicious file(s) and the failing test first.
+
+      - Understand what the test expects vs what the buggy code produces.
+
+      - Most Defects4J bugs are 1-5 line fixes. Think carefully before editing.
+
+      - After editing, ALWAYS compile before testing.
+
+      - If your fix doesn''t work, revert with `git checkout -- <file>` and try a different approach.
+
+      - You have multiple attempts — don''t give up after one failure.
+
+
+      HARD EDIT SCOPE RULES:
+
+      - You may edit ONLY Java source files under `source/` or `src/` that are directly necessary for the failing test.
+
+      - Do NOT edit build files, config files, scripts, prompts, test files, generated files, or documentation.
+
+      - Prefer exactly one file change.
+
+      - Prefer the smallest possible patch; most valid fixes are under 5 changed lines.
+
+      - Before every edit, state which single file you will modify and why.
+
+      - If you cannot justify an edit from the failing test or suspicious location, do not make it.
+
+      - Never do broad refactors, renames, formatting-only edits, or cleanup changes.
+
+      - Do not create new files unless absolutely required for compilation, which is extremely unlikely here.'
+    instance_template: '<task>
+
+      {{problem_statement}}
+
+      </task>
+
+
+      The project has been checked out and is ready at the path shown above.
+
+      Your working directory is the project root.
+
+
+      Steps:
+
+      1. Read the suspicious file(s) and understand the bug.
+
+      2. Read the failing test to understand expected behavior.
+
+      3. Edit the source code to fix the bug with the smallest possible change.
+
+      4. Run `defects4j compile` to verify compilation.
+
+      5. Run `defects4j test -r` for a quick relevant-test check.
+
+      6. If relevant tests pass, run `defects4j test` for the full test suite.
+
+      7. If tests fail, read the output, revert if needed (`git checkout -- <file>`), revise, and try again.
+
+      8. When all tests pass with 0 failures, run `submit`.
+
+
+      IMPORTANT:
+
+      - Do NOT modify test files.
+
+      - Edit only the suspicious source file first.
+
+      - Do NOT modify any non-Java source file.
+
+      - Do NOT modify more than one source file unless the first attempt proves that another file is strictly required.
+
+      - The patch must stay tightly localized to the bug.
+
+      - Avoid refactors, style changes, comment-only changes, and unrelated cleanup.
+
+      - Before editing, inspect the target lines and the failing test.
+
+      - After editing, run `git diff --stat` and verify the patch is small and targeted.
+
+      - If the diff is broad, revert it and try again with a smaller change.
+
+      - `defects4j test` output shows "Failing tests: 0" when all tests pass.
+
+      - If compilation fails, read the error carefully.
+
+      - Use `git diff` to inspect your changes.'
+    next_step_template: 'OBSERVATION:
+
+      {{observation}}'
+    next_step_no_output_template: Your command ran successfully and produced no output.
+    next_step_truncated_observation_template: 'OBSERVATION:
+
+      {{observation[:max_observation_length]}}<response clipped>
+
+      <NOTE>Output exceeded {{max_observation_length}} chars. {{elided_chars}} chars elided.
+
+      Use head/tail/grep or redirect to file.</NOTE>'
+    max_observation_length: 80000
+    strategy_template: null
+    demonstrations: []
+  tools:
+    execution_timeout: 300
+    env_variables:
+      PAGER: cat
+      MANPAGER: cat
+      LESS: -R
+      PIP_PROGRESS_BAR: 'off'
+      TQDM_DISABLE: '1'
+      GIT_PAGER: cat
+    bundles:
+    - path: /data/wangjian/wj_code/defects4c_dirs/agent_apr/sweagent_selfcontainedqwen/tools_local/registry
+    - path: /data/wangjian/wj_code/defects4c_dirs/agent_apr/sweagent_selfcontainedqwen/tools_local/edit_anthropic
+    - path: /data/wangjian/wj_code/defects4c_dirs/agent_apr/sweagent_selfcontainedqwen/tools_local/submit
+    - path: /data/wangjian/wj_code/defects4c_dirs/agent_apr/sweagent_selfcontainedqwen/tools_local/diff_state
+    registry_variables:
+      USE_FILEMAP: 'true'
+    enable_bash_tool: true
+    parse_function:
+      type: thought_action
+  history_processors: []
+  model:
+    name: openai/Qwen/Qwen3.5-397B-A17B-FP8
+    api_key: '1'
+    api_base: https://api.ai2wj.com/v1
+    per_instance_cost_limit: 0
+    total_cost_limit: 0
+    per_instance_call_limit: 150
+    max_input_tokens: 0
+    temperature: 0.0
+    delay: 0.0
+env:
+  deployment:
+    type: local
+  post_startup_commands:
+  - pwd
+  - export PATH=/data/wangjian/wj_code/defects4c_dirs/defects4j_docker_web:$PATH
+  - export DEFECTS4J_URL=http://127.0.0.1:8090
+  - export D4J_LOCAL_WORKSPACE=/data/wangjian/wj_code/defects4c_dirs/defects4j_docker_web/d4j-workspace
+  - export D4J_CONTAINER_WORKSPACE=/workspace
+  - "# --- Create .gitignore to exclude build artifacts from patch ---\nif [ ! -f .gitignore ] || ! grep -q '^build/' .gitignore 2>/dev/null; then\n  cat >> .gitignore <<'GITIGNORE_EOF'\nbuild/\nbuild-tests/\n\
+    *.class\n.swe_state/\nall_tests\nfailing_tests\n?/\nGITIGNORE_EOF\n  git add .gitignore 2>/dev/null || true\n  echo \".gitignore updated to exclude build artifacts\"\nfi"

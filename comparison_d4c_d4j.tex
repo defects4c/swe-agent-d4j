@@ -1,0 +1,480 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{pgfplots}
+\usepackage{enumitem}
+\pgfplotsset{compat=1.18}
+
+\title{Why Does an LLM Agent Fix More Java Bugs Than C/C++ Bugs?\\A Comparative Study on Defects4J and Defects4C}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We evaluate an LLM-based bug-fixing agent (SWE-agent + Qwen3.5-397B) on two benchmarks of equal size: 114~Java bugs from Defects4J and 114~C/C++ bugs from Defects4C. The agent successfully repairs 70.2\% of Java bugs versus 55.3\% of C/C++ bugs at 80~agent cycles, and 86.0\% versus 64.0\% when aggregating across multiple runs. We provide a detailed breakdown of \emph{how} and \emph{why} the agent fails in each language, categorizing every unsuccessful attempt into five failure modes: budget exhaustion, inability to locate the bug, incomplete repair workflow, incorrect fix, and external errors. Our analysis reveals that the performance gap is driven by fundamental differences in error diagnostics, code structure, and build-system behavior between the two language ecosystems.
+\end{abstract}
+
+%% ================================================================
+\section{Introduction}
+
+When a software bug is reported, a developer typically follows a workflow: read the error message, locate the relevant code, write a fix, run the tests, and submit the change. Recent work has shown that large language model (LLM) agents can automate this workflow~\cite{xia2024agentless,jimenez2024swebench,yang2024sweagent}. The agent reads the bug report, navigates the codebase using shell commands, edits source files, runs the project's test suite, and submits its patch---all without human intervention.
+
+But how well does this approach work across different programming languages? Most prior studies evaluate on a single benchmark. In this paper, we run the \emph{same} agent on two benchmarks of equal size:
+
+\begin{itemize}[nosep]
+    \item \textbf{Defects4J}~\cite{just2014defects4j}: 114 bugs from 14 real-world Java projects (e.g., Apache Commons Math, Google Closure Compiler, Joda-Time).
+    \item \textbf{Defects4C}: 114 bugs from 13 real-world C/C++ projects (e.g., tcpdump, cppcheck, nginx, fmtlib, Redis).
+\end{itemize}
+
+We use SWE-agent~\cite{yang2024sweagent} as the agent scaffold and Qwen3.5-397B-A17B-FP8 as the underlying LLM. We run each benchmark at five \emph{budget levels}---10, 20, 30, 50, and 80 agent cycles---where each cycle is one action--observation turn (e.g., run a command, read its output).
+
+For every bug, we classify the outcome as either a \textbf{success} (the agent produced a verified, correct fix) or one of five \textbf{failure modes}. This paper presents the success rates, explains \emph{why} each failure mode occurs, and analyzes the language-specific factors behind the gap.
+
+%% ================================================================
+\section{How We Determine Success and Failure}
+
+\subsection{What Counts as a Successful Fix}
+
+We classify a bug as \textbf{successfully fixed} if the agent's execution log shows all of the following, in order:
+
+\begin{enumerate}[nosep]
+    \item The agent \textbf{edited} at least one source file (not a test file).
+    \item After that edit, the agent \textbf{ran the test suite} (e.g., \texttt{defects4j test} for Java or \texttt{defects4c test} for C/C++).
+    \item The test output showed \textbf{all tests passing} (Java: ``\texttt{Failing tests: 0}''; C/C++: ``\texttt{Result: PASS}'').
+    \item The agent explicitly \textbf{submitted} its patch.
+    \item The system confirmed the submission was \textbf{received}.
+\end{enumerate}
+
+This is a conservative criterion: we require the agent to have verified its own fix \emph{after} editing, not before. If the agent submits a patch without re-running the tests, or if the test output is ambiguous, we do not count it as a success---even if the patch happens to be correct.
+
+\subsection{Five Failure Modes}
+\label{sec:failure_modes}
+
+Every unsuccessful attempt falls into one of five categories:
+
+\begin{description}[style=nextline, leftmargin=2em]
+    \item[\textsc{Budget Exhaustion}]
+    The agent ran out of its allotted cycles (e.g., 80 steps) before completing the full workflow. The system automatically saves whatever edits exist in the working directory (called \emph{autosubmit}), but the agent never explicitly verified or submitted the fix. This is the most common failure mode.
+
+    \textit{Analogy:} A student working on an exam runs out of time and hands in an unfinished answer.
+
+    \item[\textsc{Bug Not Located}]
+    The agent spent all its cycles reading files, searching code, and exploring the project structure, but never attempted to edit any source file. The agent could not determine where the bug was or how to fix it.
+
+    \textit{Analogy:} A developer who reads the codebase for hours but never opens the editor.
+
+    \item[\textsc{Incomplete Workflow}]
+    The agent edited source files but did not complete the remaining steps---it either never ran the tests after editing, or ran the tests but never submitted. This often happens when the agent gets distracted by secondary issues (e.g., exploring related code, re-reading files) after making a promising edit.
+
+    \textit{Analogy:} A developer who writes the fix but forgets to run the tests and push the code.
+
+    \item[\textsc{Incorrect Fix}]
+    The agent edited files, ran the tests, saw that tests \emph{still failed}, but submitted the patch anyway. This is the most serious failure mode because the agent ignored evidence that its fix was wrong. It is also the rarest.
+
+    \textit{Analogy:} A developer who sees red test results and pushes the code anyway.
+
+    \item[\textsc{External Error}]
+    The agent's session was terminated by an external system failure (e.g., the LLM API returned a 502 error, the network connection dropped). The agent had no opportunity to attempt a fix. These cases are excluded from the main analysis.
+
+    \textit{Analogy:} The developer's computer crashed before they could start working.
+\end{description}
+
+%% ================================================================
+\section{Results}
+
+\subsection{Overall Success Rates}
+
+Table~\ref{tab:success_rates} shows the number and percentage of bugs successfully fixed at each budget level.
+
+\begin{table}[htbp]
+\centering
+\caption{Successful fixes by budget level. Each benchmark contains 114 bugs. ``Union'' counts bugs fixed in \emph{any} run across all budget levels.}
+\label{tab:success_rates}
+\begin{tabular}{l rr rr}
+\toprule
+\multirow{2}{*}{Budget} & \multicolumn{2}{c}{C/C++ (Defects4C)} & \multicolumn{2}{c}{Java (Defects4J)} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+ & Success & Rate & Success & Rate \\
+\midrule
+10 cycles  &  5 &  4.4\% &  0 &  0.0\% \\
+20 cycles  & 29 & 25.4\% & 28 & 24.6\% \\
+30 cycles  & 45 & 39.5\% & 57 & 50.0\% \\
+50 cycles  & 56 & 49.1\% & 73 & 64.0\% \\
+\textbf{80 cycles}  & \textbf{63} & \textbf{55.3\%} & \textbf{80} & \textbf{70.2\%} \\
+\midrule
+Union (any run) & 73 & 64.0\% & 98 & 86.0\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.85\textwidth,
+    height=6cm,
+    xlabel={Budget (agent cycles)},
+    ylabel={Success Rate (\%)},
+    xtick={10,20,30,50,80},
+    ytick={0,10,20,30,40,50,60,70,80,90},
+    ymin=0, ymax=90,
+    legend style={at={(0.02,0.98)}, anchor=north west},
+    grid=major,
+    grid style={dashed, gray!30},
+]
+\addplot[color=blue, mark=square*, thick] coordinates {
+    (10, 4.4) (20, 25.4) (30, 39.5) (50, 49.1) (80, 55.3)
+};
+\addlegendentry{C/C++ (Defects4C)}
+\addplot[color=red, mark=triangle*, thick] coordinates {
+    (10, 0.0) (20, 24.6) (30, 50.0) (50, 64.0) (80, 70.2)
+};
+\addlegendentry{Java (Defects4J)}
+\end{axis}
+\end{tikzpicture}
+\caption{Success rate as a function of budget. Java overtakes C/C++ at 30 cycles and the gap widens with more budget. At 10 cycles, a few simple C/C++ bugs can be fixed in under 10 steps, while the Java agent needs more steps to navigate the project structure before editing.}
+\label{fig:scaling}
+\end{figure}
+
+The key finding is that \textbf{Java consistently outperforms C/C++ from 30 cycles onward}, with a 14.9 percentage point gap at 80 cycles (70.2\% vs.\ 55.3\%) and a 22.0 point gap at the union level (86.0\% vs.\ 64.0\%).
+
+\subsection{Failure Breakdown at 80 Cycles}
+
+Table~\ref{tab:failure_breakdown} shows how the 114 bugs in each benchmark are distributed across success and each failure mode at the 80-cycle budget.
+
+\begin{table}[htbp]
+\centering
+\caption{Outcome distribution at 80 cycles. Each row is a possible outcome; columns show counts and percentages for each benchmark.}
+\label{tab:failure_breakdown}
+\begin{tabular}{l rr rr}
+\toprule
+\multirow{2}{*}{Outcome} & \multicolumn{2}{c}{C/C++} & \multicolumn{2}{c}{Java} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+ & $n$ & \% & $n$ & \% \\
+\midrule
+\textbf{Success}                    & \textbf{63} & \textbf{55.3} & \textbf{80} & \textbf{70.2} \\
+\midrule
+\textit{Failures:} \\
+\quad Budget exhaustion             & 34 & 29.8 & 18 & 15.8 \\
+\quad Bug not located               &  6 &  5.3 &  5 &  4.4 \\
+\quad Incomplete workflow            & 10 &  8.8 & 11 &  9.6 \\
+\quad Incorrect fix                  &  1 &  0.9 &  0 &  0.0 \\
+\quad External error                 &  0 &  0.0 &  0 &  0.0 \\
+\midrule
+Total                               & 114 & 100.0 & 114 & 100.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:failure_bars} visualizes this breakdown.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    width=0.85\textwidth,
+    height=5.5cm,
+    ybar,
+    bar width=12pt,
+    ylabel={Number of bugs},
+    symbolic x coords={Success, Budget exhaustion, Bug not located, Incomplete workflow, Incorrect fix},
+    xtick=data,
+    x tick label style={rotate=20, anchor=east, font=\small},
+    ymin=0, ymax=90,
+    legend style={at={(0.98,0.98)}, anchor=north east},
+    nodes near coords,
+    nodes near coords style={font=\scriptsize},
+    every node near coord/.append style={anchor=south},
+]
+\addplot[fill=blue!60] coordinates {
+    (Success, 63)
+    (Budget exhaustion, 34)
+    (Bug not located, 6)
+    (Incomplete workflow, 10)
+    (Incorrect fix, 1)
+};
+\addlegendentry{C/C++}
+\addplot[fill=red!60] coordinates {
+    (Success, 80)
+    (Budget exhaustion, 18)
+    (Bug not located, 5)
+    (Incomplete workflow, 11)
+    (Incorrect fix, 0)
+};
+\addlegendentry{Java}
+\end{axis}
+\end{tikzpicture}
+\caption{Side-by-side comparison of outcomes at 80 cycles. The success gap (17 bugs) is almost entirely absorbed by the budget-exhaustion category (16 more C/C++ bugs exhaust their budget than Java bugs).}
+\label{fig:failure_bars}
+\end{figure}
+
+\subsection{Detailed Failure Analysis}
+\label{sec:detailed_failures}
+
+We now examine each failure mode in detail, explaining \emph{why} it occurs and \emph{why} C/C++ is affected more than Java.
+
+\subsubsection{Budget Exhaustion: The Dominant Failure Mode}
+
+Budget exhaustion accounts for \textbf{29.8\%} of C/C++ attempts and \textbf{15.8\%} of Java attempts at 80 cycles---a 14-point gap that nearly equals the success-rate gap. This is the single largest driver of the cross-language difference.
+
+\textbf{Why the agent runs out of time on C/C++ more often:}
+
+\begin{enumerate}[nosep]
+    \item \textbf{Longer build times.} C/C++ projects require compilation before testing. A single \texttt{make} invocation can take 5--30 seconds and consume 2--3 agent cycles (the agent must issue the command, wait for output, and interpret the result). Java projects in Defects4J compile incrementally and much faster.
+
+    \item \textbf{More exploration needed.} C/C++ projects split code across \texttt{.h} header files and \texttt{.c}/\texttt{.cpp} source files, often in deeply nested directory structures. The agent spends more cycles navigating (e.g., \texttt{find}, \texttt{grep}, \texttt{cat}) before it can identify the file to edit. Java projects have a direct mapping from class name to file path (e.g., \texttt{org.apache.Math} $\to$ \texttt{org/apache/Math.java}).
+
+    \item \textbf{Less informative error messages.} When a C/C++ test fails, the output may be a bare segmentation fault, a cryptic assertion macro, or hundreds of lines of compiler warnings. The agent must spend extra cycles interpreting the failure. Java test failures include structured stack traces with exact file names and line numbers.
+
+    \item \textbf{Iterative debugging loops.} C/C++ bugs more often require multiple edit--compile--test iterations. The agent fixes one compiler error only to reveal another, consuming cycles. Java's stronger type system catches more errors at the edit stage (via IDE-like reasoning by the LLM).
+\end{enumerate}
+
+\textbf{Example (C/C++, tcpdump):} The agent spends 40 cycles navigating the packet parser directory structure, reading header files, and understanding the protocol dissector framework. By the time it locates the bug in a specific protocol handler, it has only 15 cycles left---not enough to edit, recompile, test, and iterate. The budget expires and the system auto-saves an unfinished patch.
+
+\textbf{Example (Java, Commons Math):} The agent reads the stack trace (\texttt{NullPointerException at MathUtils.java:142}), opens the file, adds a null check, runs \texttt{defects4j test}, sees ``Failing tests: 0'', and submits---all in 20 cycles.
+
+\subsubsection{Bug Not Located: The Agent Cannot Find the Root Cause}
+
+This failure mode is similar across benchmarks: \textbf{5.3\%} (C/C++) vs.\ \textbf{4.4\%} (Java). In both cases, the agent reads many files and runs search commands but never identifies the buggy code with enough confidence to attempt an edit.
+
+\textbf{Common reasons:}
+
+\begin{itemize}[nosep]
+    \item \textbf{Bug is far from the symptom.} The failing test exercises code path A, but the actual bug is in code path B, which only affects A through a subtle interaction. The agent follows the stack trace to A and cannot find anything wrong.
+    \item \textbf{Large codebase.} Projects like Google Closure Compiler (Java, 250k+ lines) or cppcheck (C++, 150k+ lines) overwhelm the agent's ability to navigate within 80 steps.
+    \item \textbf{Domain knowledge required.} Some bugs require understanding domain-specific concepts (e.g., timezone arithmetic in Joda-Time, XPath evaluation semantics) that the LLM does not reason about reliably.
+\end{itemize}
+
+\subsubsection{Incomplete Workflow: The Agent Edits but Does Not Finish}
+
+This failure mode is also similar: \textbf{8.8\%} (C/C++) vs.\ \textbf{9.6\%} (Java). The agent made a source-code edit but then either:
+
+\begin{itemize}[nosep]
+    \item Never ran the test suite after editing (skipped verification).
+    \item Ran the tests, saw they passed, but never issued the \texttt{submit} command.
+    \item Ran the tests, saw they failed, and continued trying other approaches until the budget expired (overlaps with budget exhaustion, but the key distinction is that the agent \emph{did} attempt a fix).
+\end{itemize}
+
+\textbf{A notable sub-pattern in C/C++} is the \emph{over-exploration loop}: the agent sees that tests pass after its edit, but instead of submitting, it second-guesses the result (``Let me re-check...'') and spends additional cycles re-reading code and re-running tests. Eventually the budget expires. This behavior is less common in Java, where the deterministic and fast test suite gives the agent more confidence in a passing result.
+
+\subsubsection{Incorrect Fix: The Agent Submits a Wrong Patch}
+
+This is the rarest failure mode: \textbf{1 case in C/C++} across all runs, \textbf{0 cases in Java}. The agent edited the code, ran the tests, observed that the tests \emph{still failed}, but submitted the patch regardless.
+
+The single C/C++ case occurred in the \texttt{fmtlib} project, where a template-related compilation error produced output that the agent may have misinterpreted as a partial success. The agent's reasoning in the log shows it believed the fix was correct despite the test failure.
+
+\textbf{Why this is so rare:} The SWE-agent scaffold explicitly instructs the model to submit only after seeing tests pass. The model follows this instruction with near-perfect reliability on both benchmarks.
+
+\subsubsection{External Errors}
+
+At 80 cycles, neither benchmark experienced external errors (API failures, network drops). However, in a separate 100-cycle run on Defects4J (not included in the main analysis), 61 out of 114 bugs were killed by a sustained API outage (HTTP 502 errors from the model provider), demonstrating the fragility of LLM-dependent workflows to external service availability.
+
+%% ================================================================
+\section{What Makes a Bug Hard or Easy?}
+
+\subsection{Easy Bugs (Fixed at Low Budgets)}
+
+Bugs that the agent can fix in 10--20 cycles share common characteristics:
+
+\begin{itemize}[nosep]
+    \item \textbf{Single-line fix:} A missing null check, an off-by-one error, a wrong comparison operator.
+    \item \textbf{Clear error message:} The test failure directly names the file and line where the fix is needed.
+    \item \textbf{Single file:} The bug and its fix are in one file with no cross-file dependencies.
+\end{itemize}
+
+\textbf{Java has more easy bugs:} The Defects4J benchmark contains many single-line fixes in well-structured utility libraries (Apache Commons Lang, Codec, Csv). At 50 cycles, 64.0\% of Java bugs are fixed, compared to 49.1\% of C/C++ bugs.
+
+\subsection{Hard Bugs (Never Fixed in Any Run)}
+
+Table~\ref{tab:hard_bugs} shows the bugs that the agent could not fix in any run at any budget level. These represent the current capability ceiling.
+
+\begin{table}[htbp]
+\centering
+\caption{Bugs never successfully fixed across all runs. These bugs resist all budget levels from 10 to 80 cycles.}
+\label{tab:hard_bugs}
+\begin{tabular}{l r r p{7cm}}
+\toprule
+Benchmark & Count & \% & Hardest projects and their characteristics \\
+\midrule
+C/C++ & 41 & 36\% &
+    \textbf{tcpdump} (8 bugs): network packet parsers with deep state machines; failure site is far from root cause.
+    \textbf{cppcheck} (7): static analyzer where fixes change analysis output format, breaking unrelated tests.
+    \textbf{libyang} (4): YANG schema compiler requiring multi-file reasoning across compilation passes.
+    \textbf{fmtlib} (4): C++ template-heavy formatting library where error messages show template instantiation stacks instead of logical errors. \\
+\midrule
+Java & 16 & 14\% &
+    \textbf{Closure Compiler} (6 bugs): Google's JavaScript optimizer with deeply nested optimization and type-inference passes---structurally similar to the hardest C/C++ projects.
+    \textbf{Jsoup} (3): HTML parser edge cases involving character encoding.
+    \textbf{JacksonDatabind} (2): complex Java generics in deserialization paths. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Key insight:} The hardest bugs in \emph{both} languages share the same characteristics: they involve compilers, interpreters, or complex parsers where the root cause is far from the observable failure. The difference is that C/C++ has \emph{more} such projects (41 unfixable vs.\ 16), because systems-level C/C++ code is inherently more likely to involve these patterns.
+
+%% ================================================================
+\section{Why Java Bugs Are Easier to Fix}
+\label{sec:why}
+
+We identify five factors that explain the performance gap, ordered by estimated impact.
+
+\subsection{Better Error Messages}
+
+When a Java test fails, the output includes a stack trace with the exact exception type, file name, line number, and assertion message. For example:
+
+\begin{verbatim}
+    java.lang.NullPointerException
+        at org.apache.commons.math.Foo.bar(Foo.java:42)
+\end{verbatim}
+
+The agent can immediately navigate to \texttt{Foo.java:42} and reason about the null pointer.
+
+When a C/C++ test fails, the output varies wildly by project:
+\begin{itemize}[nosep]
+    \item A segmentation fault with no stack trace (tcpdump).
+    \item An assertion failure with only a file and line number but no context (\texttt{assert(x > 0)} in cppcheck).
+    \item Hundreds of lines of compiler template-instantiation errors (fmtlib).
+    \item A custom test script that prints ``FAIL'' with no further information.
+\end{itemize}
+
+This forces the C/C++ agent to spend more cycles interpreting and localizing the failure, directly contributing to the budget-exhaustion gap.
+
+\subsection{Simpler Code Structure}
+
+Java's \emph{one class per file} convention and \emph{package = directory} structure make navigation straightforward: the agent can infer the file path from the class name. C/C++ has no such convention. Code is split across \texttt{.h} and \texttt{.c}/\texttt{.cpp} files, often with preprocessor includes that create hidden dependencies. A fix may require editing a header file and one or more source files.
+
+\textbf{Quantitative evidence:} The ``bug not located'' failure rate is similar (5.3\% vs.\ 4.4\%), but the budget-exhaustion rate---which includes cases where the agent \emph{found} the bug but ran out of time during the edit-test cycle---is nearly double for C/C++ (29.8\% vs.\ 15.8\%).
+
+\subsection{Deterministic and Fast Test Suites}
+
+Java's \texttt{defects4j test} produces the same result every time for the same code state. The agent can trust a ``Failing tests: 0'' result and submit immediately.
+
+C/C++ test suites are less predictable:
+\begin{itemize}[nosep]
+    \item Incremental builds may use stale object files, causing phantom failures.
+    \item Some test scripts have timing-dependent assertions (especially network-related tests in tcpdump).
+    \item The build system (CMake, Make, autotools) may require a clean rebuild after certain edits.
+\end{itemize}
+
+This non-determinism causes the agent to distrust passing results (leading to over-exploration) and occasionally leads to the only incorrect-fix case in our study.
+
+\subsection{Language-Level Complexity}
+
+C/C++ has language features that are fundamentally harder for an LLM to reason about:
+
+\begin{itemize}[nosep]
+    \item \textbf{Templates} (C++): Error messages in template-heavy code (e.g., fmtlib) report long instantiation stacks rather than the logical error. The agent cannot navigate these effectively with text-based tools.
+    \item \textbf{Pointers and manual memory management}: Bugs like buffer overflows, use-after-free, and dangling pointers require reasoning about memory layout, which LLMs struggle with.
+    \item \textbf{Preprocessor macros}: \texttt{\#ifdef} blocks create code paths that are invisible to simple text search, causing the agent to miss relevant code.
+    \item \textbf{Undefined behavior}: Some C/C++ bugs involve undefined behavior that compilers handle differently, making the ``correct'' fix non-obvious.
+\end{itemize}
+
+Java eliminates most of these: it has no pointers (references are garbage-collected), no preprocessor, no templates (generics are simpler), and no undefined behavior.
+
+\subsection{Benchmark Maturity}
+
+Defects4J~\cite{just2014defects4j} is a well-established benchmark with clean bug reproductions, isolated test cases, and known minimal fixes. Defects4C is newer and includes bugs from more diverse domains (network parsers, GPU shader compilers, embedded interpreters), which increases the variance in difficulty.
+
+%% ================================================================
+\section{Cost Efficiency}
+
+Table~\ref{tab:efficiency} measures how efficiently each budget level converts compute into successful fixes.
+
+\begin{table}[htbp]
+\centering
+\caption{Cost efficiency: successful fixes per 1,000 total agent cycles (budget $\times$ 114 bugs). Higher is better.}
+\label{tab:efficiency}
+\begin{tabular}{l rr rr}
+\toprule
+\multirow{2}{*}{Budget} & \multicolumn{2}{c}{C/C++} & \multicolumn{2}{c}{Java} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5}
+ & Successes & per 1k cycles & Successes & per 1k cycles \\
+\midrule
+10 cycles  &  5 & 4.39 &  0 & 0.00 \\
+20 cycles  & 29 & 12.72 & 28 & 12.28 \\
+30 cycles  & 45 & 13.16 & 57 & \textbf{16.67} \\
+50 cycles  & 56 &  9.82 & 73 & 12.81 \\
+80 cycles  & 63 &  6.91 & 80 &  8.77 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The most cost-efficient configuration is \textbf{Java at 30 cycles} (16.67 successes per 1,000 cycles). For both languages, efficiency peaks around 30 cycles and declines at higher budgets due to diminishing returns. The practical recommendation is to use \textbf{50 cycles as the default}: it captures most of the agent's capability (64.0\% Java, 49.1\% C/C++) at a reasonable cost.
+
+%% ================================================================
+\section{How Stable Are the Results Across Runs?}
+
+Since the LLM agent uses random sampling, different runs may produce different results. We measure this by comparing the best single run (80 cycles) against the union of all runs:
+
+\begin{equation}
+\text{Reproducibility} = \frac{\text{Best single-run successes}}{\text{Union of all-run successes}} = \begin{cases} 63/73 = 86.3\% & \text{(C/C++)} \\ 80/98 = 81.6\% & \text{(Java)} \end{cases}
+\end{equation}
+
+Both values are above 80\%, meaning the best single run captures most of the agent's capability. The remaining bugs (10 for C/C++, 18 for Java) are fixed in \emph{some} run but not consistently---they depend on the agent's random exploration path hitting the right file at the right time.
+
+%% ================================================================
+\section{Summary of Findings}
+
+Table~\ref{tab:summary} presents the key comparative metrics.
+
+\begin{table}[htbp]
+\centering
+\caption{Summary comparison at 80 cycles and across all runs.}
+\label{tab:summary}
+\begin{tabular}{l r r r}
+\toprule
+Metric & C/C++ & Java & Gap \\
+\midrule
+Success rate (80 cycles) & 55.3\% & 70.2\% & +14.9 pt \\
+Success rate (union) & 64.0\% & 86.0\% & +22.0 pt \\
+Budget exhaustion rate & 29.8\% & 15.8\% & $-$14.0 pt \\
+Incorrect fixes & 1 & 0 & $-$1 \\
+Never-fixable bugs & 41 (36\%) & 16 (14\%) & $-$25 \\
+Best cost efficiency & 13.16/1k & 16.67/1k & +3.51/1k \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The 15-point success-rate gap at 80 cycles is driven almost entirely by the budget-exhaustion gap (14 points). C/C++ bugs take more cycles to fix because of harder-to-parse error messages, more complex code navigation, slower build systems, and language features that LLMs struggle to reason about.
+
+At the union level (aggregating all runs), the gap widens to 22 points. Java has only 16 unfixable bugs (14\%) compared to 41 for C/C++ (36\%). The hardest bugs in both languages share the same pattern---compilers, interpreters, and parsers with deep indirection between symptom and root cause---but C/C++ has far more such projects in its benchmark.
+
+%% ================================================================
+\section{Limitations}
+
+\begin{itemize}[nosep]
+    \item Both benchmarks contain 114 bugs, which limits statistical power for fine-grained sub-group comparisons.
+    \item The benchmarks come from different sources and may differ in bug selection criteria, so the gap reflects both language difficulty and benchmark design.
+    \item We evaluate one model (Qwen3.5-397B) with one scaffold (SWE-agent). Other models or agent designs may narrow or widen the gap.
+    \item Our success criterion is conservative: some correct fixes may be missed due to log parsing limitations (e.g., truncated test output). This affects both benchmarks equally.
+\end{itemize}
+
+%% ================================================================
+\section{Conclusion}
+
+An LLM-based bug-fixing agent successfully repairs \textbf{70.2\%} of Java bugs versus \textbf{55.3\%} of C/C++ bugs at 80 agent cycles, with union rates of \textbf{86.0\%} and \textbf{64.0\%}. The performance gap is driven by a single dominant factor: C/C++ bugs cause the agent to \emph{run out of time} nearly twice as often as Java bugs (29.8\% vs.\ 15.8\%), because C/C++ code has less informative error messages, more complex project structures, slower and less deterministic builds, and language features (templates, pointers, macros) that are harder for LLMs to reason about. These findings suggest that deploying LLM-based program repair on C/C++ codebases requires either larger computational budgets or improved agent tooling (e.g., debugger integration, AST-aware editing) to close the gap with Java.
+
+\begin{thebibliography}{9}
+\bibitem{just2014defects4j}
+R.~Just, D.~Jalali, and M.~D.~Ernst, ``Defects4J: A database of existing faults to enable controlled testing studies for Java programs,'' in \emph{Proc.\ ISSTA}, 2014, pp.\ 437--440.
+
+\bibitem{xia2024agentless}
+C.~S.~Xia, Y.~Deng, S.~Dunn, and L.~Zhang, ``Agentless: Demystifying LLM-based software engineering agents,'' \emph{arXiv preprint arXiv:2407.01489}, 2024.
+
+\bibitem{jimenez2024swebench}
+C.~E.~Jimenez, J.~Yang, A.~Wettig, S.~Yao, K.~Pei, O.~Press, and K.~Narasimhan, ``SWE-bench: Can language models resolve real-world GitHub issues?'' in \emph{Proc.\ ICLR}, 2024.
+
+\bibitem{yang2024sweagent}
+J.~Yang, C.~E.~Jimenez, A.~Wettig, K.~Lieret, S.~Yao, K.~Narasimhan, and O.~Press, ``SWE-agent: Agent-computer interfaces enable automated software engineering,'' in \emph{Proc.\ NeurIPS}, 2024.
+\end{thebibliography}
+
+\end{document}

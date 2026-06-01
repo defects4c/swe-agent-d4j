@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# submit — Capture the agent's source-file changes as a unified diff.
+#
+# This tool is language-agnostic: it works for Java (Defects4J),
+# C/C++ (Defects4C), and any other git-tracked project.
+#
+# Output: the diff is printed between <<SWE_AGENT_SUBMISSION>> markers
+# so that SWE-agent's handle_submission() can parse it directly from
+# the command output — no file-system write to /root/ required.
+#
+# A copy is also saved to $STATE_DIR/model.patch as a fallback.
+set -uo pipefail
+
+# ── Resolve state directory (per-instance when possible) ──
+resolve_state_dir() {
+    if [ -n "${SWE_AGENT_PATCH_DIR:-}" ]; then
+        printf '%s\n' "$SWE_AGENT_PATCH_DIR"
+        return
+    fi
+    if [ -n "${SWE_AGENT_STATE_DIR:-}" ]; then
+        printf '%s\n' "$SWE_AGENT_STATE_DIR"
+        return
+    fi
+    if [ -n "${SWE_AGENT_OUTPUT_DIR:-}" ]; then
+        printf '%s\n' "${SWE_AGENT_OUTPUT_DIR}/.swe_state"
+        return
+    fi
+    if [ -n "${ROOT:-}" ]; then
+        printf '%s\n' "${ROOT}/.swe_state"
+        return
+    fi
+    printf '%s\n' "/tmp/swe-agent/${PPID:-$$}_$$"
+}
+
+resolve_repo_root() {
+    local root="${ROOT:-}"
+    if [ -z "$root" ]; then
+        echo "ROOT is not set" >&2
+        exit 2
+    fi
+    if ! git -C "$root" rev-parse --show-toplevel >/dev/null 2>&1; then
+        echo "ROOT is not a git repository: $root" >&2
+        exit 2
+    fi
+    git -C "$root" rev-parse --show-toplevel
+}
+
+collect_allowed_paths() {
+    local spec="${SWE_AGENT_ALLOWED_PATHS:-}"
+    ALLOWED_PATHS=()
+    if [ -z "$spec" ]; then
+        return
+    fi
+    while IFS= read -r line; do
+        line="${line## }"
+        line="${line%% }"
+        [ -z "$line" ] && continue
+        ALLOWED_PATHS+=("$line")
+    done < <(printf '%s' "$spec" | tr ',:' '\n')
+}
+
+STATE_DIR="$(resolve_state_dir)"
+mkdir -p "$STATE_DIR"
+MODEL_PATCH="$STATE_DIR/model.patch"
+TEST_PATCH="$STATE_DIR/test.patch"
+REPO_ROOT="$(resolve_repo_root)"
+collect_allowed_paths
+
+# ── Reverse any test patch that was applied ──
+if [ -s "$TEST_PATCH" ]; then
+    git -C "$REPO_ROOT" apply -R < "$TEST_PATCH" 2>/dev/null || true
+fi
+
+# ── Stage only tracked file changes (no untracked files) ──
+git -C "$REPO_ROOT" reset -q HEAD -- . 2>/dev/null || true
+git -C "$REPO_ROOT" add -u -- .
+
+# ── Generate the diff ──
+# Priority: explicit ALLOWED_PATHS > auto-detect by language > all tracked changes
+if [ "${#ALLOWED_PATHS[@]}" -gt 0 ]; then
+    # Explicit allow-list from the harness (most precise)
+    git -C "$REPO_ROOT" diff --cached --binary -- "${ALLOWED_PATHS[@]}" > "$MODEL_PATCH"
+else
+    # Auto-detect: include source files, exclude build artifacts / test infrastructure.
+    # This covers Java (*.java), C/C++ (*.c *.h *.cpp *.hpp *.cc *.cxx),
+    # and other common languages. Exclude patterns are conservative.
+    git -C "$REPO_ROOT" diff --cached --binary \
+        -- '*.java' '*.c' '*.h' '*.cpp' '*.hpp' '*.cc' '*.cxx' '*.hxx' \
+           '*.py' '*.js' '*.ts' '*.go' '*.rs' '*.rb' '*.scala' '*.kt' \
+        ':!build/' ':!build-tests/' ':!.swe_state/' ':!.swe-agent/' \
+        ':!*/?.java/' ':!?/' ':!all_tests' ':!failing_tests' \
+        ':!tests/' ':!test/' ':!*.class' ':!*.o' ':!*.obj' ':!*.a' ':!*.so' \
+        > "$MODEL_PATCH"
+
+    # If that captured nothing, fall back to ALL tracked changes
+    # (handles languages not in the list above, or unconventional extensions)
+    if [ ! -s "$MODEL_PATCH" ]; then
+        git -C "$REPO_ROOT" diff --cached --binary \
+            ':!build/' ':!build-tests/' ':!.swe_state/' ':!.swe-agent/' \
+            ':!*.class' ':!*.o' ':!*.obj' ':!*.a' ':!*.so' ':!*.pyc' \
+            ':!all_tests' ':!failing_tests' \
+            > "$MODEL_PATCH"
+    fi
+fi
+
+# ── Output between markers (primary extraction method in agents.py) ──
+echo "<<SWE_AGENT_SUBMISSION>>"
+cat "$MODEL_PATCH"
+echo "<<SWE_AGENT_SUBMISSION>>"
